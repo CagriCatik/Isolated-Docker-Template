@@ -1,12 +1,154 @@
 # Isolated-Docker
 
-Minimal, realistic example showing how to run a Flask app inside Docker with no internet access during build and runtime.
+Minimal, realistic example showing how to run a Flask app inside Docker with **no internet access** during build and runtime.
 
-- Step by step setup for Windows PowerShell and Bash.
-- Two ways to prepare offline wheels that work in a Linux container.
-- Build and run with network disabled.
-- An offline validation script and expected results.
-- Common errors and verified workarounds.
+This project demonstrates:
+
+- Secure and reproducible offline builds with a wheelhouse.
+- How to run containers with `--network=none` for complete network isolation.
+- Validation of offline status with a custom script.
+- Step by step setup for Windows PowerShell, Bash (Linux/macOS).
+- Troubleshooting and common error workarounds.
+- Architectural diagrams for build and runtime phases.
+- Why running containers without internet access can be critical.
+
+---
+
+## Why offline containers matter
+
+Running Docker containers without internet connectivity has several benefits:
+
+1. **Security**  
+   - Reduces attack surface by preventing outbound or inbound traffic.  
+   - Blocks malware from exfiltrating data.  
+   - Stronger isolation if a container is compromised.
+
+2. **Compliance**  
+   - Meets regulatory requirements in finance, healthcare, and defense.  
+   - Prevents unverified data transfers.  
+   - Simplifies audits and reproducibility guarantees.
+
+3. **Reproducibility & Stability**  
+   - Ensures deterministic builds by using pre-fetched wheels.  
+   - Prevents hidden dependency updates from breaking builds.  
+   - Removes reliance on external repositories.
+
+4. **Dependency Control**  
+   - Only approved packages are installed.  
+   - Avoids supply-chain risks from untrusted registries.  
+
+5. **Air-gapped Environments**  
+   - Suitable for critical infrastructure where internet is prohibited.  
+   - Validates applications can function fully offline.  
+
+---
+
+## Sequence Diagram
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Dev as Developer
+  participant Eng as Docker Engine
+  participant Bld as Build stage [network none]
+  participant Img as Image offline flask app
+  participant Run as Container [network none]
+  participant Cli as Host client
+
+  rect rgb(255,248,225)
+    Dev->>Eng: docker build --network=none -t offline-flask-app .
+    Eng->>Bld: start from python:3.12-slim
+    Dev->>Bld: COPY requirements.txt and wheelhouse
+    Bld->>Bld: pip install --no-index --find-links=/wheelhouse
+    Note right of Bld: No egress, wheels only
+    Dev->>Bld: COPY app and offline_check.py
+    Bld-->>Eng: produce image offline-flask-app
+    Eng-->>Dev: build complete
+  end
+
+  rect rgb(232,245,233)
+    Dev->>Eng: docker run --network=none -p 8000:8000 offline-flask-app
+    Eng->>Run: start container with loopback only
+    Run->>Run: python -m app.main listen on 8000
+    Cli->>Run: GET /
+    Run-->>Cli: Hello Offline World
+  end
+
+  rect rgb(243,229,245)
+    Dev->>Eng: docker run --network=none offline-flask-app python /app/offline_check.py
+    Run->>Run: check default route
+    Run->>Run: check TCP to 1.1.1.1:80
+    Run->>Run: check UDP to 1.1.1.1:53
+    Run->>Run: check DNS resolution
+    Run-->>Dev: Offline validation PASS
+  end
+
+```
+
+## Flowchart
+
+```mermaid
+flowchart TB
+  %% ========= Styles =========
+  classDef host fill:#e3f2fd,stroke:#1e88e5,stroke-width:2px,color:#0d47a1
+  classDef build fill:#fff8e1,stroke:#f57c00,stroke-width:2px,color:#e65100
+  classDef image fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
+  classDef runtime fill:#f3e5f5,stroke:#6a1b9a,stroke-width:2px,color:#4a148c
+  classDef check fill:#ffebee,stroke:#c62828,stroke-width:2px,color:#b71c1c
+
+  %% ========= Host =========
+  subgraph H[Host Machine]
+    host_cli["CLI\nPowerShell or Bash"]
+    host_src["Source code\napp, requirements.txt,\nDockerfile, offline_check.py"]
+    host_wheels["Wheelhouse\nLinux wheels cp312"]
+  end
+
+  %% ========= Build =========
+  subgraph B[Docker Build - network=none]
+    build_from["FROM python:3.12-slim"]
+    build_pip["pip install\n--no-index --find-links=/wheelhouse"]
+    build_copy["COPY app and offline_check.py"]
+  end
+
+  %% ========= Image =========
+  subgraph I[Image offline-flask-app]
+    image_app["Flask app\napp.main listens on 8000"]
+    image_expose["EXPOSE 8000"]
+  end
+
+  %% ========= Runtime =========
+  subgraph R[Docker Run - network=none]
+    run_net["Container networking\nloopback only, no default route"]
+    run_srv["Flask server\n0.0.0.0:8000"]
+    run_check["offline_check.py\nchecks route, TCP, UDP, DNS"]
+  end
+
+  %% ========= Flows =========
+  host_cli -->|docker build --network=none| build_from
+  host_src -->|COPY requirements.txt| build_from
+  host_wheels -->|COPY wheelhouse| build_from
+
+  build_from --> build_pip
+  build_pip --> build_copy
+  build_copy --> image_app
+  image_app --> image_expose
+
+  image_app -->|docker run --network=none -p 8000:8000| run_net
+  run_net --> run_srv
+
+  host_cli -->|curl http://localhost:8000| run_srv
+  run_srv -->|Hello Offline World| host_cli
+
+  run_check --> run_net
+
+  %% ========= Classes =========
+  class host_cli,host_src,host_wheels host
+  class build_from,build_pip,build_copy build
+  class image_app,image_expose image
+  class run_net,run_srv runtime
+  class run_check check
+
+```
 
 ---
 
@@ -26,12 +168,12 @@ Minimal, realistic example showing how to run a Flask app inside Docker with no 
 
 ```bash
 
-offline-flask-app/
+isolated-docker-test/
 ├── app/
-│   ├── **init**.py
+│   ├── __init__.py
 │   └── main.py
 ├── requirements.txt
-├── offline\_check.py
+├── offline_check.py
 ├── Dockerfile
 └── README.md
 
@@ -70,19 +212,19 @@ docker run --rm `
   bash -lc "python -m pip install --upgrade pip && python -m pip download --only-binary=:all: --dest wheelhouse -r requirements.txt"
 ```
 
-3. Build the image with no network:
+2. Build the image with no network:
 
 ```powershell
 docker build --network=none -t offline-flask-app .
 ```
 
-4. Run with no network and publish port 8000:
+3. Run with no network and publish port 8000:
 
 ```powershell
 docker run --rm -p 8000:8000 --network none offline-flask-app
 ```
 
-5. Validate offline status:
+4. Validate offline status:
 
 ```powershell
 docker run --rm --network none offline-flask-app python /app/offline_check.py
@@ -155,7 +297,7 @@ docker run --rm -p 8000:8000 --network none offline-flask-app
 docker run --rm --network none offline-flask-app python /app/offline_check.py
 ```
 
-Host pip with explicit platform (Intel x86\_64):
+Host pip with explicit platform (Intel x86_64):
 
 ```bash
 python -m pip install --upgrade pip
@@ -260,7 +402,7 @@ Alternatively:
 cmd /c "set DOCKER_BUILDKIT=1 && docker build ..."
 ```
 
-2. Error: DOCKER\_BUILDKIT expects boolean value parsing "1 "
+2. Error: DOCKER_BUILDKIT expects boolean value parsing "1 "
    Cause: trailing space after the 1 in cmd one-liner.
    Fix: remove the trailing space or use PowerShell syntax:
 
@@ -294,7 +436,7 @@ $env:DOCKER_BUILDKIT=1
 - Build time: `docker build --network=none` and `pip install --no-index --find-links=/wheelhouse` prevent outbound network access and index use.
 - Runtime: `docker run --network none` removes network interfaces except loopback. `offline_check.py` verifies there is no default route, TCP connect to 1.1.1.1:80 fails, UDP to 1.1.1.1:53 fails, and DNS resolution fails.
 
-\[Claim] Prevents outbound network access during build and run via `--network=none`.
+Prevents outbound network access during build and run via `--network=none`.
 
 ---
 
